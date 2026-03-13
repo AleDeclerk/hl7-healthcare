@@ -117,20 +117,25 @@ def parse_message(raw: str) -> list:
 
 def format_segment(seg_id: str, fields: list, use_json: bool = False) -> str:
     names = FIELD_NAMES.get(seg_id, {})
+    # MSH-1 is the field separator character (|) itself — it does not appear in the
+    # split array, so fields[1] corresponds to MSH-2, fields[2] to MSH-3, etc.
+    field_offset = 1 if seg_id == "MSH" else 0
     if use_json:
         result = {"segment": seg_id, "fields": {}}
         for i, val in enumerate(fields[1:], start=1):
             if val:
-                label = names.get(i, f"Field {i}")
-                result["fields"][f"{i}:{label}"] = val
+                n = i + field_offset
+                label = names.get(n, f"Field {n}")
+                result["fields"][f"{n}:{label}"] = val
         return json.dumps(result, indent=2)
     else:
         lines = [f"┌── {seg_id} ─────────────────────────────────────────"]
         for i, val in enumerate(fields[1:], start=1):
-            label = names.get(i, f"Field {i}")
+            n = i + field_offset
+            label = names.get(n, f"Field {n}")
             flag = " ⚠" if "NEVER" in label and val else ""
             if val:
-                lines.append(f"│  [{i:02d}] {label}: {val}{flag}")
+                lines.append(f"│  [{n:02d}] {label}: {val}{flag}")
         lines.append("└────────────────────────────────────────────────")
         return "\n".join(lines)
 

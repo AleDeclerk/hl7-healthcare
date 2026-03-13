@@ -32,6 +32,15 @@ import json
 import random
 import string
 import sys
+from datetime import timezone
+
+HL7_DELIMITERS = set("|^~\\&")
+
+
+def contains_hl7_delimiter(value: str) -> bool:
+    """Return True if value contains any HL7 delimiter character."""
+    return any(c in HL7_DELIMITERS for c in value)
+
 
 FIELD_SEP = "|"
 COMPONENT_SEP = "^"
@@ -42,7 +51,7 @@ SEGMENT_TERMINATOR = "\r"
 
 
 def timestamp(dt=None):
-    dt = dt or datetime.datetime.utcnow()
+    dt = dt or datetime.datetime.now(timezone.utc)
     return dt.strftime("%Y%m%d%H%M%S")
 
 
@@ -233,6 +242,17 @@ def main():
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+
+    # Reject HL7 delimiter characters in user-supplied identifiers
+    for flag, value in [("--donor-id", args.donor_id), ("--din", args.din),
+                        ("--recipient-mrn", args.recipient_mrn),
+                        ("--sending-app", args.sending_app),
+                        ("--sending-facility", args.sending_facility),
+                        ("--receiving-app", args.receiving_app),
+                        ("--receiving-facility", args.receiving_facility)]:
+        if contains_hl7_delimiter(value):
+            print(f"ERROR: {flag} '{value}' contains an HL7 delimiter character (|^~\\&)", file=sys.stderr)
+            sys.exit(1)
 
     # Load results
     if args.results_file:

@@ -26,10 +26,10 @@ Built for clinical lab, stem cell, and hospital integration use cases — includ
 
 ```bash
 # Claude Code — global install
-git clone https://github.com/YOUR_USERNAME/hl7-healthcare ~/.claude/skills/hl7-healthcare
+git clone https://github.com/AleDeclerk/hl7-healthcare ~/.claude/skills/hl7-healthcare
 
 # Claude Code — project install
-git clone https://github.com/YOUR_USERNAME/hl7-healthcare .claude/skills/hl7-healthcare
+git clone https://github.com/AleDeclerk/hl7-healthcare .claude/skills/hl7-healthcare
 ```
 
 Claude will automatically discover and use the skill for HL7-related tasks.

@@ -29,6 +29,7 @@ import json
 import random
 import string
 import sys
+from datetime import timezone
 
 FIELD_SEP = "|"
 COMPONENT_SEP = "^"
@@ -39,6 +40,14 @@ SEGMENT_TERMINATOR = "\r"
 
 # Standard HSC test panels per product type
 # Format: { loinc_code: { name, unit, order_code } }
+HL7_DELIMITERS = set("|^~\\&")
+
+
+def contains_hl7_delimiter(value: str) -> bool:
+    """Return True if value contains any HL7 delimiter character."""
+    return any(c in HL7_DELIMITERS for c in value)
+
+
 PANELS = {
     "PBSC": {
         "18207-3": {"name": "CD34+ count", "unit": "10*6/kg", "order_code": "CD34"},
@@ -84,7 +93,7 @@ PANELS = {
 
 
 def timestamp(dt=None):
-    dt = dt or datetime.datetime.utcnow()
+    dt = dt or datetime.datetime.now(timezone.utc)
     return dt.strftime("%Y%m%d%H%M%S")
 
 
@@ -169,8 +178,8 @@ def build_obr(set_id, order_num, loinc_code, test_name, din):
         "",             # OBR-15 Specimen Source
         "",             # OBR-16 Ordering Provider
         "",             # OBR-17 Order Callback Phone
-        "",             # OBR-18 Placer Field 1 — DIN for traceability
-        din,            # OBR-19 Placer Field 2 — DIN
+        "",             # OBR-18 Placer Field 1 (unused)
+        din,            # OBR-19 Placer Field 2 — DIN for traceability
     ]
     return FIELD_SEP.join(fields) + SEGMENT_TERMINATOR
 
@@ -241,6 +250,16 @@ def main():
     args = parser.parse_args()
 
     skip_loincs = [t.strip() for t in args.skip_tests.split(",") if t.strip()]
+
+    # Reject HL7 delimiter characters in user-supplied identifiers
+    for flag, value in [("--donor-id", args.donor_id), ("--din", args.din),
+                        ("--sending-app", args.sending_app),
+                        ("--sending-facility", args.sending_facility),
+                        ("--receiving-app", args.receiving_app),
+                        ("--receiving-facility", args.receiving_facility)]:
+        if contains_hl7_delimiter(value):
+            print(f"ERROR: {flag} '{value}' contains an HL7 delimiter character (|^~\\&)", file=sys.stderr)
+            sys.exit(1)
 
     try:
         result = build_orm_o01(

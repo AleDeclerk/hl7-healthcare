@@ -25,6 +25,7 @@ import json
 import random
 import string
 import sys
+from datetime import timezone
 
 
 # HL7 v2 delimiter constants
@@ -38,7 +39,7 @@ SEGMENT_TERMINATOR = "\r"
 
 def timestamp(dt: datetime.datetime = None) -> str:
     """Return HL7-formatted timestamp: YYYYMMDDHHMMSS"""
-    dt = dt or datetime.datetime.utcnow()
+    dt = dt or datetime.datetime.now(timezone.utc)
     return dt.strftime("%Y%m%d%H%M%S")
 
 
@@ -186,6 +187,14 @@ def build_adt_a04(
     }
 
 
+HL7_DELIMITERS = set("|^~\\&")
+
+
+def contains_hl7_delimiter(value: str) -> bool:
+    """Return True if value contains any HL7 delimiter character."""
+    return any(c in HL7_DELIMITERS for c in value)
+
+
 def validate_din(din: str) -> bool:
     """
     Basic ISBT-128 DIN format validation.
@@ -224,6 +233,15 @@ def main():
         print(f"ERROR: Invalid DIN format: '{args.din}'", file=sys.stderr)
         print("DIN must be alphanumeric, 8-20 characters (ISBT-128 format)", file=sys.stderr)
         sys.exit(1)
+
+    # Reject HL7 delimiter characters in user-supplied identifiers
+    for flag, value in [("--donor-id", args.donor_id), ("--sending-app", args.sending_app),
+                        ("--sending-facility", args.sending_facility),
+                        ("--receiving-app", args.receiving_app),
+                        ("--receiving-facility", args.receiving_facility)]:
+        if contains_hl7_delimiter(value):
+            print(f"ERROR: {flag} '{value}' contains an HL7 delimiter character (|^~\\&)", file=sys.stderr)
+            sys.exit(1)
 
     result = build_adt_a04(
         din=args.din,
