@@ -82,6 +82,36 @@ python scripts/mllp_sender.py \
   --timeout 10
 ```
 
+### 5. Receive incoming messages (MLLP listener)
+
+```bash
+# Listen continuously — responds to each incoming message with ACK
+python scripts/mllp_listener.py \
+  --host 0.0.0.0 \
+  --port 2575 \
+  --timeout 30 \
+  --json
+
+# Accept exactly one message then exit (useful in scripts/pipelines)
+python scripts/mllp_listener.py --port 2575 --once
+```
+
+### 6. Register a donor (feature-flag aware)
+
+```bash
+# Phase 1 — SoftBank backend (default)
+DONOR_BACKEND=softbank python scripts/donor_registration.py \
+  --din "W000055508D001" \
+  --donor-id "DONOR-2026-0042" \
+  --json
+
+# --backend argument takes precedence over DONOR_BACKEND env var
+python scripts/donor_registration.py \
+  --backend softbank \
+  --din "W000055508D001" \
+  --donor-id "DONOR-2026-0042"
+```
+
 ---
 
 ## Anonymous Donor Rules (LSU / FDA 21 CFR Part 1271)
@@ -101,24 +131,20 @@ encrypted linking table, hashed as SHA-256 in audit events.
 
 ---
 
-## LOINC Codes — HSC Standard Panel
+## Product Order Panels (LOINC Codes)
 
-| Test               | LOINC Code   | Unit         | Normal Range          |
-|--------------------|--------------|--------------|-----------------------|
-| CD34+ count        | 18207-3      | 10⁶/kg       | 2.0 – 5.0             |
-| ABO group          | 883-9        | —            | See table             |
-| Rh type            | 10331-7      | —            | Pos / Neg             |
-| WBC count          | 6690-2       | 10³/µL       | Lab-specific          |
-| Sterility          | 600-7        | —            | Negative              |
-| CMV IgG            | 13949-3      | —            | Neg (donor screen)    |
-| HIV-1/2 Ab         | 7917-8       | —            | Non-reactive          |
-| HBsAg              | 5196-1       | —            | Non-reactive          |
-| HCV Ab             | 16128-1      | —            | Non-reactive          |
-| HTLV-I/II          | 31201-7      | —            | Non-reactive          |
-| Syphilis           | 20507-0      | —            | Non-reactive          |
+LOINC codes differ by HSC product type. Using the wrong panel is a patient safety issue.
 
-For bone marrow (BM) and cord blood (CB) product types, read `references/product_panels.md` 
-for the product-specific order sets.
+See `references/product_panels.md` for the complete tables:
+
+| Product | Notes |
+|---------|-------|
+| **PBSC** — Peripheral Blood Stem Cells | CD34+, ABO, Rh, WBC, sterility + infectious disease markers |
+| **BM** — Bone Marrow | Same as PBSC minus CD3+; includes sterility |
+| **CB** — Cord Blood | Same as BM plus HbF (4576-5), TNC (26498-6), unit volume (20612-7) |
+
+Tests marked **NMDP — do not reorder** arrive pre-populated from registry documentation.
+Do not issue duplicate lab orders; import via ORU^R01.
 
 ---
 
@@ -128,6 +154,53 @@ For full field-by-field documentation of each message type:
 - ADT^A04 → `references/adt_a04.md`
 - ORM^O01 → `references/orm_o01.md`
 - ORU^R01 → `references/oru_r01.md`
+
+---
+
+## Listening & ACK Processing
+
+`mllp_listener.py` opens a TCP server and processes inbound MLLP messages
+(e.g. ORU^R01 pushed by SoftBank — INT-05). For each received message it:
+
+1. Unwraps the MLLP frame (`<VT> ... <FS><CR>`)
+2. Parses the MSH segment (message type, control ID, sender)
+3. Responds with an MLLP-framed ACK immediately
+4. Logs the result as structured JSON (when `--json` is set) or plain text
+
+ACK code behaviour:
+
+| Code | Meaning           | Action                                       |
+|------|-------------------|----------------------------------------------|
+| AA   | Application Accept | Log success; exit 0 (with `--once`)          |
+| AE   | Application Error  | Log error with raw content; exit 1           |
+| AR   | Application Reject | Log error with raw content; exit 1           |
+
+Network errors (timeout, bind failure) exit with code 2.
+
+---
+
+## Phase 2 — SoftDonor Migration
+
+In Phase 1 (current), donors are registered as phantom patients in SoftBank
+via ADT^A04. `donor_registration.py` wraps this with a feature flag so the
+backend can be swapped without breaking in-flight cases.
+
+**Feature flag:** `DONOR_BACKEND` environment variable (or `--backend` argument)
+
+| Value       | Behaviour                                                    |
+|-------------|--------------------------------------------------------------|
+| `softbank`  | Default. Delegates to `generate_adt_a04.py` logic.          |
+| `softdonor` | Raises `NotImplementedError` — Phase 2 stub (post Oct 2026) |
+
+When `softdonor` is requested, the error message is:
+
+```
+SoftDonor API spec pending discovery call with SCC Soft Computer.
+Set DONOR_BACKEND=softbank until Phase 2.
+```
+
+Do not implement SoftDonor logic until the API spec is received from
+SCC Soft Computer and the Phase 2 timeline is confirmed.
 
 ---
 
@@ -181,15 +254,17 @@ hl7-healthcare/
 ├── scripts/
 │   ├── generate_adt_a04.py     ← Build ADT^A04 messages
 │   ├── generate_orm_o01.py     ← Build ORM^O01 lab order panels
-│   ├── generate_oru_r01.py     ← Build ORU^R01 result messages
+│   ├── generate_oru_r01.py     ← Build ORU^R01 result messages (with DIN OBX/NTE)
 │   ├── validate_hl7.py         ← Validate any HL7 v2 message
 │   ├── parse_hl7.py            ← Parse and inspect HL7 messages
-│   └── mllp_sender.py          ← Transmit via MLLP over TCP
+│   ├── mllp_sender.py          ← Transmit via MLLP over TCP (outbound)
+│   ├── mllp_listener.py        ← Receive via MLLP over TCP (inbound, ACK)
+│   └── donor_registration.py   ← Feature-flag adapter: SoftBank vs SoftDonor
 ├── references/
 │   ├── adt_a04.md              ← ADT^A04 field reference
 │   ├── orm_o01.md              ← ORM^O01 field reference
-│   ├── oru_r01.md              ← ORU^R01 field reference
-│   ├── product_panels.md       ← HSC product-type order sets
+│   ├── oru_r01.md              ← ORU^R01 field reference (incl. Epic/WellSky custom fields)
+│   ├── product_panels.md       ← LOINC order panels for PBSC, BM, CB
 │   └── mllp_protocol.md        ← MLLP framing specification
 └── examples/
     ├── anonymous_donor_registration.hl7

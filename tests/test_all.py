@@ -386,7 +386,8 @@ class TestGenerateOruR01(unittest.TestCase):
         out, _, rc = self._run(*self._base_args(), "--results", results)
         self.assertEqual(rc, 0)
         segs = parse_hl7(out)
-        obx = segs["OBX"][0]
+        # OBX[0] is the DIN identifier OBX; OBX[1] is the first result OBX
+        obx = segs["OBX"][1]
         self.assertEqual(get_field(obx, 2), "NM", "Numeric value should produce OBX-2=NM")
 
     def test_string_value_type(self):
@@ -395,7 +396,8 @@ class TestGenerateOruR01(unittest.TestCase):
         out, _, rc = self._run(*self._base_args(), "--results", results)
         self.assertEqual(rc, 0)
         segs = parse_hl7(out)
-        obx = segs["OBX"][0]
+        # OBX[0] is the DIN identifier OBX; OBX[1] is the first result OBX
+        obx = segs["OBX"][1]
         self.assertEqual(get_field(obx, 2), "ST", "Non-numeric value should produce OBX-2=ST")
 
     def test_obx_field_positions(self):
@@ -424,7 +426,8 @@ class TestGenerateOruR01(unittest.TestCase):
         self.assertFalse(data["all_clear"])
         self.assertEqual(len(data["anomalies"]), 1)
         segs = parse_hl7(data["raw_message"])
-        obx = segs["OBX"][0]
+        # OBX[0] is the DIN identifier OBX; OBX[1] is the first result OBX
+        obx = segs["OBX"][1]
         self.assertEqual(get_field(obx, 8), "A", "Abnormal flag should be A in OBX-8")
 
     def test_all_clear(self):
@@ -446,7 +449,8 @@ class TestGenerateOruR01(unittest.TestCase):
         out, _, rc = self._run(*self._base_args(), "--results", ORU_RESULTS_FULL)
         self.assertEqual(rc, 0)
         segs = parse_hl7(out)
-        self.assertEqual(len(segs.get("OBX", [])), 8)
+        # 8 result OBXs + 1 DIN identifier OBX = 9 total
+        self.assertEqual(len(segs.get("OBX", [])), 9)
 
     def test_json_output(self):
         out, _, rc = self._run(*self._base_args(), "--results", ORU_RESULTS_FULL, "--json")
@@ -1007,6 +1011,319 @@ class TestMllpSender(unittest.TestCase):
         result = parse_ack(ack_raw)
         self.assertEqual(result["ack_code"], "AR")
         self.assertFalse(result["accepted"])
+
+
+# ── mllp_listener.py ─────────────────────────────────────────────────────────
+
+class TestMllpListener(unittest.TestCase):
+    """Unit tests for mllp_listener.py (imported functions — no network required)."""
+
+    def setUp(self):
+        sys.path.insert(0, SCRIPTS)
+        import mllp_listener as _ml
+        self._ml = _ml
+
+    def test_wrap_unwrap_roundtrip(self):
+        msg = "MSH|^~\\&|VERITAS|LSU_SCL|EPIC|LSU|20260313120000||ORU^R01|ORU001|P|2.5.1\r"
+        framed = self._ml.wrap_mllp(msg)
+        self.assertEqual(framed[0:1], b"\x0b", "MLLP frame must start with VT (0x0B)")
+        self.assertEqual(framed[-2:], b"\x1c\r", "MLLP frame must end with FS+CR (0x1C 0x0D)")
+        self.assertEqual(self._ml.unwrap_mllp(framed), msg)
+
+    def test_unwrap_strips_vt_only(self):
+        """unwrap_mllp should handle missing FS+CR gracefully."""
+        msg = "MSH|^~\\&|TEST\r"
+        data = b"\x0b" + msg.encode()
+        self.assertEqual(self._ml.unwrap_mllp(data), msg)
+
+    def test_parse_message_extracts_msh_fields(self):
+        raw = ("MSH|^~\\&|SOFTBANK|LSU|VERITAS|LSU_SCL|20260313120000||ORU^R01|ORU999|P|2.5.1\r"
+               "PID|1||W000055508D001^^^LSU_SCL^DIN\r")
+        result = self._ml.parse_message(raw)
+        self.assertEqual(result["sending_app"], "SOFTBANK")
+        self.assertEqual(result["sending_facility"], "LSU")
+        self.assertEqual(result["message_type"], "ORU^R01")
+        self.assertEqual(result["control_id"], "ORU999")
+
+    def test_parse_message_empty(self):
+        result = self._ml.parse_message("")
+        self.assertIsNone(result["control_id"])
+        self.assertIsNone(result["message_type"])
+
+    def test_build_ack_aa(self):
+        ack = self._ml.build_ack("CTRL123", ack_code="AA", text="Accepted")
+        self.assertIn("MSH", ack)
+        self.assertIn("MSA", ack)
+        self.assertIn("|AA|", ack)
+        self.assertIn("CTRL123", ack)
+
+    def test_build_ack_ae(self):
+        ack = self._ml.build_ack("CTRL456", ack_code="AE", text="Error")
+        self.assertIn("|AE|", ack)
+
+    def test_build_ack_ar(self):
+        ack = self._ml.build_ack("CTRL789", ack_code="AR")
+        self.assertIn("|AR|", ack)
+
+    def test_build_ack_is_valid_hl7(self):
+        """ACK message built by listener should parse cleanly."""
+        ack = self._ml.build_ack("MSG001", ack_code="AA", text="OK")
+        parts = ack.split("\r")
+        # Should have MSH and MSA segments
+        self.assertTrue(any(p.startswith("MSH") for p in parts))
+        self.assertTrue(any(p.startswith("MSA") for p in parts))
+
+    def test_now_iso_format(self):
+        ts = self._ml.now_iso()
+        self.assertIn("T", ts, "ISO 8601 timestamp should contain 'T'")
+        self.assertIn("+", ts + "Z", "ISO 8601 timestamp should have timezone")
+
+    def test_now_hl7_format(self):
+        ts = self._ml.now_hl7()
+        self.assertRegex(ts, r"^\d{14}$", "HL7 timestamp must be 14 digits YYYYMMDDHHMMSS")
+
+
+# ── donor_registration.py ─────────────────────────────────────────────────────
+
+class TestDonorRegistration(unittest.TestCase):
+
+    def _run(self, *args, env_overrides=None):
+        cmd = [sys.executable, os.path.join(SCRIPTS, "donor_registration.py")] + [str(a) for a in args]
+        env = os.environ.copy()
+        if env_overrides:
+            env.update(env_overrides)
+        # Remove DONOR_BACKEND from env unless explicitly set in overrides
+        if env_overrides is None or "DONOR_BACKEND" not in env_overrides:
+            env.pop("DONOR_BACKEND", None)
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, env=env)
+        return result.stdout, result.stderr, result.returncode
+
+    def _base_args(self, backend="softbank"):
+        return ["--backend", backend, "--din", DIN, "--donor-id", DONOR]
+
+    # --- softbank backend ---
+
+    def test_softbank_generates_adt_a04(self):
+        out, _, rc = self._run(*self._base_args("softbank"))
+        self.assertEqual(rc, 0)
+        self.assertIn("ADT^A04", out)
+        self.assertIn("MSH", out)
+
+    def test_softbank_contains_din(self):
+        out, _, rc = self._run(*self._base_args("softbank"))
+        self.assertEqual(rc, 0)
+        self.assertIn(DIN, out)
+
+    def test_softbank_anonymous_pid(self):
+        out, _, rc = self._run(*self._base_args("softbank"))
+        self.assertEqual(rc, 0)
+        self.assertIn("ANONYMOUS^DONOR", out)
+
+    def test_softbank_json_output(self):
+        out, _, rc = self._run(*self._base_args("softbank"), "--json")
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["backend"], "softbank")
+        self.assertIn("control_id", data)
+        self.assertIn("raw_message", data)
+
+    def test_backend_from_env_var(self):
+        out, _, rc = self._run("--din", DIN, "--donor-id", DONOR,
+                                env_overrides={"DONOR_BACKEND": "softbank"})
+        self.assertEqual(rc, 0)
+        self.assertIn("ADT^A04", out)
+
+    def test_backend_arg_overrides_env(self):
+        """--backend argument takes precedence over DONOR_BACKEND env var."""
+        out, err, rc = self._run("--backend", "softbank", "--din", DIN, "--donor-id", DONOR,
+                                  env_overrides={"DONOR_BACKEND": "softbank"})
+        self.assertEqual(rc, 0)
+        self.assertIn("ADT^A04", out)
+
+    def test_output_file(self):
+        with tempfile.NamedTemporaryFile(suffix=".hl7", delete=False) as f:
+            path = f.name
+        try:
+            out, _, rc = self._run(*self._base_args("softbank"), "--output", path)
+            self.assertEqual(rc, 0)
+            self.assertIn("softbank", out)
+            with open(path) as fh:
+                content = fh.read()
+            self.assertIn("ADT^A04", content)
+        finally:
+            os.unlink(path)
+
+    # --- softdonor backend (Phase 2 stub) ---
+
+    def test_softdonor_raises_not_implemented(self):
+        _, err, rc = self._run(*self._base_args("softdonor"))
+        self.assertEqual(rc, 1)
+        self.assertIn("SoftDonor API spec pending", err)
+
+    def test_softdonor_json_error(self):
+        out, _, rc = self._run(*self._base_args("softdonor"), "--json")
+        self.assertEqual(rc, 1)
+        data = json.loads(out)
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(data["backend"], "softdonor")
+        self.assertIn("SoftDonor", data["error"])
+
+    def test_softdonor_exact_error_message(self):
+        _, err, rc = self._run(*self._base_args("softdonor"))
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "Set DONOR_BACKEND=softbank until Phase 2",
+            err,
+            "Error message must include the exact Phase 2 instruction",
+        )
+
+    # --- validation ---
+
+    def test_invalid_din_rejected(self):
+        _, err, rc = self._run("--backend", "softbank", "--din", "INVALID!", "--donor-id", DONOR)
+        self.assertEqual(rc, 1)
+        self.assertIn("DIN", err)
+
+    def test_hl7_delimiter_in_donor_id_rejected(self):
+        _, err, rc = self._run("--backend", "softbank", "--din", DIN, "--donor-id", "D^ONOR")
+        self.assertEqual(rc, 1)
+        self.assertIn("delimiter", err)
+
+    # --- library function tests ---
+
+    def test_register_donor_softbank_returns_backend_key(self):
+        sys.path.insert(0, SCRIPTS)
+        from donor_registration import register_donor
+        result = register_donor(backend="softbank", din=DIN, donor_id=DONOR)
+        self.assertEqual(result["backend"], "softbank")
+        self.assertIn("message", result)
+        self.assertIn("control_id", result)
+
+    def test_register_donor_softdonor_raises(self):
+        sys.path.insert(0, SCRIPTS)
+        from donor_registration import register_donor, SOFTDONOR_NOT_IMPLEMENTED_MSG
+        with self.assertRaises(NotImplementedError) as ctx:
+            register_donor(backend="softdonor", din=DIN, donor_id=DONOR)
+        self.assertEqual(str(ctx.exception), SOFTDONOR_NOT_IMPLEMENTED_MSG)
+
+    def test_register_donor_invalid_backend_raises_value_error(self):
+        sys.path.insert(0, SCRIPTS)
+        from donor_registration import register_donor
+        with self.assertRaises(ValueError):
+            register_donor(backend="unknown_backend", din=DIN, donor_id=DONOR)
+
+    def test_resolve_backend_arg_wins(self):
+        sys.path.insert(0, SCRIPTS)
+        from donor_registration import resolve_backend
+        self.assertEqual(resolve_backend("softdonor"), "softdonor")
+
+    def test_resolve_backend_defaults_to_softbank(self):
+        sys.path.insert(0, SCRIPTS)
+        from donor_registration import resolve_backend
+        # No arg, no env var — ensure DONOR_BACKEND is not set
+        old = os.environ.pop("DONOR_BACKEND", None)
+        try:
+            self.assertEqual(resolve_backend(None), "softbank")
+        finally:
+            if old is not None:
+                os.environ["DONOR_BACKEND"] = old
+
+
+# ── generate_oru_r01.py — DIN OBX / NTE tests ───────────────────────────────
+
+class TestOruR01DinObx(unittest.TestCase):
+    """Tests for the Epic/WellSky custom DIN OBX and NTE fields (GAP 2)."""
+
+    def _run(self, *args):
+        return run("generate_oru_r01.py", list(args))
+
+    def _base_args(self):
+        return ["--donor-id", DONOR, "--recipient-mrn", MRN, "--din", DIN]
+
+    def _single_result(self):
+        return json.dumps([{"loinc": "18207-3", "name": "CD34+ count",
+                            "value": "3.2", "unit": "10*6/kg", "status": "F"}])
+
+    def test_first_obx_is_din_identifier(self):
+        out, _, rc = self._run(*self._base_args(), "--results", self._single_result())
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        din_obx = segs["OBX"][0]
+        self.assertIn("DIN^Donor Product Identifier^L", din_obx,
+                      "First OBX must contain DIN^Donor Product Identifier^L in OBX-3")
+
+    def test_din_obx_value_is_din(self):
+        out, _, rc = self._run(*self._base_args(), "--results", self._single_result())
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        din_obx = segs["OBX"][0]
+        self.assertIn(DIN, din_obx, "OBX-5 of DIN OBX must contain the DIN value")
+
+    def test_din_obx_value_type_is_st(self):
+        out, _, rc = self._run(*self._base_args(), "--results", self._single_result())
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        din_obx = segs["OBX"][0]
+        self.assertEqual(get_field(din_obx, 2), "ST", "DIN OBX-2 Value Type must be ST")
+
+    def test_din_obx_status_is_final(self):
+        out, _, rc = self._run(*self._base_args(), "--results", self._single_result())
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        din_obx = segs["OBX"][0]
+        self.assertEqual(get_field(din_obx, 11), "F", "DIN OBX-11 Result Status must be F (Final)")
+
+    def test_nte_segment_present(self):
+        out, _, rc = self._run(*self._base_args(), "--results", self._single_result())
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        self.assertIn("NTE", segs, "NTE segment must be present after DIN OBX")
+
+    def test_nte_contains_din(self):
+        out, _, rc = self._run(*self._base_args(), "--results", self._single_result())
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        nte = segs["NTE"][0]
+        self.assertIn(DIN, nte, "NTE-3 must contain the DIN value")
+
+    def test_nte_report_header_format(self):
+        out, _, rc = self._run(*self._base_args(), "--results", self._single_result())
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        nte = segs["NTE"][0]
+        self.assertIn("Donor Product", nte, "NTE must include 'Donor Product' in report header")
+
+    def test_result_obx_set_id_starts_at_2(self):
+        out, _, rc = self._run(*self._base_args(), "--results", self._single_result())
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        result_obx = segs["OBX"][1]
+        self.assertEqual(get_field(result_obx, 1), "2",
+                         "First result OBX Set ID must be 2 (1 is DIN OBX)")
+
+    def test_din_obx_always_first(self):
+        results = json.dumps([
+            {"loinc": "18207-3", "name": "CD34+", "value": "3.2", "unit": "10*6/kg", "status": "F"},
+            {"loinc": "883-9",   "name": "ABO",   "value": "O",   "status": "F"},
+        ])
+        out, _, rc = self._run(*self._base_args(), "--results", results)
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        # First OBX is DIN, next two are results
+        self.assertEqual(len(segs["OBX"]), 3)
+        self.assertIn("DIN^Donor Product Identifier^L", segs["OBX"][0])
+
+    def test_results_count_excludes_din_obx(self):
+        results = json.dumps([
+            {"loinc": "18207-3", "name": "CD34+", "value": "3.2", "unit": "10*6/kg", "status": "F"},
+            {"loinc": "883-9",   "name": "ABO",   "value": "O",   "status": "F"},
+        ])
+        out, _, rc = self._run(*self._base_args(), "--results", results, "--json")
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        self.assertEqual(data["results_count"], 2,
+                         "results_count must reflect input results only, not the DIN OBX")
 
 
 # ── runner ────────────────────────────────────────────────────────────────────
