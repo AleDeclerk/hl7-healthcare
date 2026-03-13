@@ -126,6 +126,54 @@ def build_obr_result(set_id, din, donor_id, filler_order_num=None):
     return FIELD_SEP.join(fields) + SEGMENT_TERMINATOR
 
 
+def build_obx_din(set_id, din):
+    """
+    OBX segment identifying the donor product by DIN.
+
+    Required for Epic/WellSky routing — signals that result observations
+    belong to a donor product, not the recipient's own labs.
+
+    OBX-3: DIN^Donor Product Identifier^L  (local code, L = local coding system)
+    OBX-5: DIN value string
+    OBX-11: F (Final)
+    """
+    fields = [
+        "OBX",
+        str(set_id),
+        "ST",                               # OBX-2 Value Type — String
+        "DIN^Donor Product Identifier^L",   # OBX-3 Observation Identifier (local)
+        "",                                  # OBX-4 Observation Sub-ID
+        din,                                 # OBX-5 Observation Value — DIN
+        "",                                  # OBX-6 Units (not applicable)
+        "",                                  # OBX-7 Reference Range
+        "",                                  # OBX-8 Abnormal Flags
+        "",                                  # OBX-9 Probability
+        "",                                  # OBX-10 Nature of Abnormal Test
+        "F",                                 # OBX-11 Observation Result Status — Final
+        "",                                  # OBX-12 Effective Date of Reference Range
+        "",                                  # OBX-13 User Defined Access Checks
+        timestamp(),                         # OBX-14 Date/Time of Observation
+    ]
+    return FIELD_SEP.join(fields) + SEGMENT_TERMINATOR
+
+
+def build_nte(set_id, din):
+    """
+    NTE (Notes and Comments) segment following the DIN OBX.
+
+    Adds a human-readable report header in Epic that labels the result
+    block as donor product data, satisfying WellSky field mapping
+    requirements (see references/oru_r01.md — Epic/WellSky Custom Fields).
+    """
+    fields = [
+        "NTE",
+        str(set_id),     # NTE-1 Set ID
+        "",               # NTE-2 Source of Comment (empty — default)
+        f"Donor Product \u2014 DIN {din}",  # NTE-3 Comment — em dash per spec
+    ]
+    return FIELD_SEP.join(fields) + SEGMENT_TERMINATOR
+
+
 def build_obx(set_id, loinc, name, value, unit, status, abnormal_flag=""):
     """
     OBX (Observation/Result) segment for a single test result.
@@ -199,9 +247,14 @@ def build_oru_r01(
     pid = build_pid_recipient(recipient_mrn, receiving_facility)
     obr = build_obr_result(set_id=1, din=din, donor_id=donor_id)
 
+    # OBX-1: DIN identifier (Epic/WellSky custom field for donor product routing)
+    din_obx = build_obx_din(set_id=1, din=din)
+    # NTE-1: Report header following the DIN OBX
+    din_nte = build_nte(set_id=1, din=din)
+
     obx_segments = []
     anomalies = []
-    for i, r in enumerate(results, start=1):
+    for i, r in enumerate(results, start=2):  # start=2; set_id=1 is the DIN OBX
         abnormal_flag = "A" if r.get("abnormal") else "N"
         obx = build_obx(
             set_id=i,
@@ -216,7 +269,7 @@ def build_oru_r01(
         if r.get("abnormal"):
             anomalies.append({"loinc": r["loinc"], "name": r["name"], "value": r["value"]})
 
-    message = msh + pid + obr + "".join(obx_segments)
+    message = msh + pid + obr + din_obx + din_nte + "".join(obx_segments)
 
     return {
         "message": message,
