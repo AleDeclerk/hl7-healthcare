@@ -81,6 +81,8 @@ PANELS = {
         "883-9":   {"name": "ABO group", "unit": None, "order_code": "ABO"},
         "10331-7": {"name": "Rh type", "unit": None, "order_code": "RH"},
         "26515-7": {"name": "Platelet count", "unit": "10*3/uL", "order_code": "PLT"},
+        "4576-5":  {"name": "Hemoglobin F", "unit": "%", "order_code": "HBF"},
+        "26498-6": {"name": "Total nucleated cell count", "unit": "10*6/unit", "order_code": "TNC"},
         "600-7":   {"name": "Sterility culture", "unit": None, "order_code": "STERILE"},
         "13949-3": {"name": "CMV IgG", "unit": None, "order_code": "CMV"},
         "7917-8":  {"name": "HIV-1/2 Ab", "unit": None, "order_code": "HIV12"},

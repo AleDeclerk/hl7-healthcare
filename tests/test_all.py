@@ -113,6 +113,15 @@ class TestGenerateAdtA04(unittest.TestCase):
         self.assertIn(DIN, pid3)
         self.assertIn("DIN", pid3)
 
+    def test_mrn_absent_from_pid3(self):
+        """Recipient MRN must never appear in ADT PID-3 — donor anonymity requirement."""
+        out, _, rc = self._run("--din", DIN, "--donor-id", DONOR)
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        pid3 = get_field(segs["PID"][0], 3)
+        self.assertNotIn(MRN, pid3,
+                         "Recipient MRN must be absent from ADT PID-3 (anonymity violation)")
+
     def test_json_output(self):
         out, _, rc = self._run("--din", DIN, "--donor-id", DONOR, "--json")
         self.assertEqual(rc, 0)
@@ -235,11 +244,13 @@ class TestGenerateOrmO01(unittest.TestCase):
                                 "--product-type", "CB", "--json")
         self.assertEqual(rc, 0)
         data = json.loads(out)
-        # CB = PBSC(11) - WBC + Platelet = 11 tests
-        self.assertEqual(len(data["orders_placed"]), 11)
+        # CB = PBSC(11) - WBC + Platelet + HbF + TNC = 13 tests
+        self.assertEqual(len(data["orders_placed"]), 13)
         loincs = [o["loinc"] for o in data["orders_placed"]]
         self.assertNotIn("6690-2", loincs, "CB should not include WBC (6690-2)")
         self.assertIn("26515-7", loincs, "CB should include Platelet (26515-7)")
+        self.assertIn("4576-5", loincs, "CB should include HbF (4576-5)")
+        self.assertIn("26498-6", loincs, "CB should include TNC (26498-6)")
 
     # --- skip-tests ---
 
@@ -332,6 +343,8 @@ class TestGenerateOrmO01(unittest.TestCase):
         pid = segs["PID"][0]
         self.assertIn("ANONYMOUS^DONOR", pid)
         self.assertIn("00010101", pid)
+        self.assertNotIn(MRN, get_field(pid, 3),
+                         "Recipient MRN must be absent from ORM PID-3 (anonymity violation)")
 
     def test_orc_obr_pairs(self):
         out, _, rc = self._run("--donor-id", DONOR, "--din", DIN,
@@ -399,6 +412,18 @@ class TestGenerateOruR01(unittest.TestCase):
         # OBX[0] is the DIN identifier OBX; OBX[1] is the first result OBX
         obx = segs["OBX"][1]
         self.assertEqual(get_field(obx, 2), "ST", "Non-numeric value should produce OBX-2=ST")
+
+    def test_cd34_loinc_is_18207_3(self):
+        """CD34+ count OBX-3 must use LOINC 18207-3, not plausible wrong variant 8122-4."""
+        results = json.dumps([{"loinc": "18207-3", "name": "CD34+ count",
+                                "value": "3.2", "unit": "10*6/kg", "status": "F"}])
+        out, _, rc = self._run(*self._base_args(), "--results", results)
+        self.assertEqual(rc, 0)
+        segs = parse_hl7(out)
+        # OBX[0] is DIN OBX; OBX[1] is the CD34+ result
+        obx3 = get_field(segs["OBX"][1], 3)
+        self.assertIn("18207-3", obx3, "CD34+ OBX-3 must contain LOINC 18207-3")
+        self.assertNotIn("8122-4", obx3, "CD34+ must not use wrong LOINC 8122-4")
 
     def test_obx_field_positions(self):
         """Regression test for Bug 2: OBX-11 must be status, OBX-14 must be timestamp."""
