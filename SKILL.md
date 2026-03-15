@@ -58,6 +58,10 @@ python scripts/generate_oru_r01.py \
   --output oru_result.hl7
 ```
 
+> **Epic/WellSky DIN ordering:** The DIN identifier OBX must be **set ID 1** — the first OBX
+> in the message. Clinical result OBXs start at set ID 2. `generate_oru_r01.py` enforces this
+> automatically. Getting this wrong causes Epic to drop donor product routing silently.
+
 ### 2. Validate a message
 
 ```bash
